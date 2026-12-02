@@ -4,4 +4,4 @@ AccessModifierOffset: -4
 ColumnLimit: 110
 PointerAlignment: Left
 AllowShortIfStatementsOnASingleLine: WithoutElse
-AlwaysBreakTemplateDeclarations: Yes
+BreakTemplateDeclarations: Yes

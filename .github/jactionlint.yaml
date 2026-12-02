@@ -1,0 +1,7 @@
+rules:
+  unpinned-uses:
+    level: error
+    policies:
+      actions/checkout: ref-pin
+      actions/upload-artifact: ref-pin
+      jdx/jactionlint: ref-pin

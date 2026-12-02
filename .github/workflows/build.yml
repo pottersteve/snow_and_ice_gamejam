@@ -24,28 +24,42 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Install ShellCheck
+        run: |
+          archive="$RUNNER_TEMP/shellcheck-v0.11.0.tar.xz"
+          curl --fail --silent --show-error --location \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
+            --output "$archive"
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $archive" | sha256sum --check
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+
       - name: Lint GitHub Actions
-        uses: jdx/jactionlint@1342457921f4894b882889c5beaa42ff39d417e4 # v2.7.0
+        uses: jdx/jactionlint@v2.7.0 # Upstream publishes release tags only.
 
       - name: Install C++ lint tools and dependencies
         run: |
+          curl --fail --silent --show-error --location https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /usr/share/keyrings/llvm-archive-keyring.asc > /dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list > /dev/null
           sudo apt-get update
-          sudo apt-get install -y clang-format-18 clang-tidy-18 libgl1-mesa-dev libudev-dev libxcursor-dev libxi-dev libxrandr-dev
+          sudo apt-get install -y clang-format-23 clang-tidy-23 libgl1-mesa-dev libudev-dev libxcursor-dev libxi-dev libxrandr-dev
 
       - name: Check C++ formatting
         run: |
           git ls-files -z -- '*.cpp' '*.hpp' '*.cc' '*.hh' '*.cxx' '*.hxx' '*.h' |
-            xargs -0 -r clang-format-18 --dry-run --Werror
+            xargs -0 -r clang-format-23 --dry-run --Werror
 
       - name: Configure C++ analysis
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
       - name: Analyze C++
-        run: clang-tidy-18 -p build main.cpp
+        run: clang-tidy-23 -p build main.cpp
 
   build:
     name: ${{ matrix.platform }}
@@ -64,7 +78,7 @@ jobs:
             runner: windows-2022
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -87,7 +101,7 @@ jobs:
         working-directory: build/package
         run: cmake -E tar czf ../snow-and-ice-${{ matrix.platform }}.tar.gz -- .
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@v7
         with:
           name: snow-and-ice-${{ matrix.platform }}
           path: build/snow-and-ice-${{ matrix.platform }}.tar.gz
