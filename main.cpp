@@ -145,9 +145,7 @@ struct ChunkCoord {
     int cx{0};
     int cz{0};
 
-    bool operator==(const ChunkCoord& other) const noexcept {
-        return cx == other.cx && cz == other.cz;
-    }
+    bool operator==(const ChunkCoord& other) const noexcept { return cx == other.cx && cz == other.cz; }
 };
 
 struct ChunkCoordHash {
@@ -159,8 +157,8 @@ struct ChunkCoordHash {
 };
 
 struct ChunkMesh {
-    std::vector<float> vertices;      // x, y (always 0.0f), z
-    std::vector<float> colors;        // solid per-tile r, g, b
+    std::vector<float> vertices; // x, y (always 0.0f), z
+    std::vector<float> colors;   // solid per-tile r, g, b
     std::vector<std::uint32_t> indices;
 };
 
@@ -210,12 +208,7 @@ public:
                 }
 
                 // 4 corners on the flat y = 0.0f plane
-                const float quad_verts[12] = {
-                    x0, 0.0f, z0,
-                    x1, 0.0f, z0,
-                    x0, 0.0f, z1,
-                    x1, 0.0f, z1
-                };
+                const float quad_verts[12] = {x0, 0.0f, z0, x1, 0.0f, z0, x0, 0.0f, z1, x1, 0.0f, z1};
                 mesh.vertices.insert(mesh.vertices.end(), quad_verts, quad_verts + 12);
 
                 for (int v = 0; v < 4; ++v) {
@@ -289,17 +282,11 @@ public:
         aspect_ = static_cast<float>(width) / static_cast<float>(height);
     }
 
-    void toggle_wireframe() override {
-        wireframe_ = !wireframe_;
-    }
+    void toggle_wireframe() override { wireframe_ = !wireframe_; }
 
-    void set_chunk(ChunkCoord coord, ChunkMesh&& mesh) override {
-        chunks_[coord] = std::move(mesh);
-    }
+    void set_chunk(ChunkCoord coord, ChunkMesh&& mesh) override { chunks_[coord] = std::move(mesh); }
 
-    bool has_chunk(ChunkCoord coord) const override {
-        return chunks_.find(coord) != chunks_.end();
-    }
+    bool has_chunk(ChunkCoord coord) const override { return chunks_.find(coord) != chunks_.end(); }
 
     void prune_outside(ChunkCoord center, int keep_radius) override {
         for (auto it = chunks_.begin(); it != chunks_.end();) {
@@ -323,7 +310,7 @@ public:
         glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
         glRotatef(-camera.pitch, 1.0f, 0.0f, 0.0f);
-        glRotatef(camera.yaw,    0.0f, 1.0f, 0.0f);
+        glRotatef(camera.yaw, 0.0f, 1.0f, 0.0f);
         glTranslatef(-camera.x, -camera.y, -camera.z);
 
         glPolygonMode(GL_FRONT_AND_BACK, wireframe_ ? GL_LINE : GL_FILL);
@@ -334,9 +321,7 @@ public:
             if (mesh.indices.empty()) continue;
             glVertexPointer(3, GL_FLOAT, 0, mesh.vertices.data());
             glColorPointer(3, GL_FLOAT, 0, mesh.colors.data());
-            glDrawElements(GL_TRIANGLES,
-                           static_cast<GLsizei>(mesh.indices.size()),
-                           GL_UNSIGNED_INT,
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indices.size()), GL_UNSIGNED_INT,
                            mesh.indices.data());
         }
 
@@ -414,10 +399,8 @@ private:
     }
 
     void stream_chunks_around_camera() {
-        const ChunkCoord center{
-            static_cast<int>(std::floor(camera_.x / kChunkSpan)),
-            static_cast<int>(std::floor(camera_.z / kChunkSpan))
-        };
+        const ChunkCoord center{static_cast<int>(std::floor(camera_.x / kChunkSpan)),
+                                static_cast<int>(std::floor(camera_.z / kChunkSpan))};
 
         auto pool = registry_.resolve<ThreadPool>();
         auto generator = registry_.resolve<IFlatChunkGenerator>();
@@ -504,11 +487,11 @@ private:
 
         const sf::Vector2i mouse_pos = sf::Mouse::getPosition(window_);
 #if SFML_VERSION_MAJOR >= 3
-        const bool mouse_down = sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)
-                             || sf::Mouse::isButtonPressed(sf::Mouse::Button::Right);
+        const bool mouse_down = sf::Mouse::isButtonPressed(sf::Mouse::Button::Left) ||
+                                sf::Mouse::isButtonPressed(sf::Mouse::Button::Right);
 #else
-        const bool mouse_down = sf::Mouse::isButtonPressed(sf::Mouse::Left)
-                             || sf::Mouse::isButtonPressed(sf::Mouse::Right);
+        const bool mouse_down =
+            sf::Mouse::isButtonPressed(sf::Mouse::Left) || sf::Mouse::isButtonPressed(sf::Mouse::Right);
 #endif
         if (mouse_down) {
             if (dragging_) {

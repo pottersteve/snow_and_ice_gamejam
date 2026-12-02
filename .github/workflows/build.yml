@@ -1,6 +1,8 @@
 name: Build
 
 on:
+  # Keep build artifacts available for branch pushes before a PR is opened.
+  # jactionlint ignore=duplicate-triggers
   push:
   pull_request:
   workflow_dispatch:
@@ -8,10 +10,47 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Lint GitHub Actions
+        uses: jdx/jactionlint@1342457921f4894b882889c5beaa42ff39d417e4 # v2.7.0
+
+      - name: Install C++ lint tools and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18 clang-tidy-18 libgl1-mesa-dev libudev-dev libxcursor-dev libxi-dev libxrandr-dev
+
+      - name: Check C++ formatting
+        run: |
+          git ls-files -z -- '*.cpp' '*.hpp' '*.cc' '*.hh' '*.cxx' '*.hxx' '*.h' |
+            xargs -0 -r clang-format-18 --dry-run --Werror
+
+      - name: Configure C++ analysis
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Analyze C++
+        run: clang-tidy-18 -p build main.cpp
+
   build:
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +64,9 @@ jobs:
             runner: windows-2022
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -46,7 +87,7 @@ jobs:
         working-directory: build/package
         run: cmake -E tar czf ../snow-and-ice-${{ matrix.platform }}.tar.gz -- .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: snow-and-ice-${{ matrix.platform }}
           path: build/snow-and-ice-${{ matrix.platform }}.tar.gz

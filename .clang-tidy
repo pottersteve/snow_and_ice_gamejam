@@ -1,0 +1,7 @@
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  bugprone-dangling-handle,
+  bugprone-suspicious-semicolon,
+  bugprone-use-after-move
+WarningsAsErrors: '*'
