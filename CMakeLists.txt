@@ -18,11 +18,10 @@ FetchContent_Declare(SFML
 FetchContent_MakeAvailable(SFML)
 
 find_package(OpenGL REQUIRED)
-find_package(Threads REQUIRED)
 
 add_executable(snow_and_ice MACOSX_BUNDLE main.cpp)
 target_compile_features(snow_and_ice PRIVATE cxx_std_17)
-target_link_libraries(snow_and_ice PRIVATE SFML::Window OpenGL::GL Threads::Threads)
+target_link_libraries(snow_and_ice PRIVATE SFML::Window OpenGL::GL)
 if(WIN32)
     target_compile_definitions(snow_and_ice PRIVATE NOMINMAX)
 endif()

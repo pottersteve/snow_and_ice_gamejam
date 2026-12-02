@@ -4,143 +4,22 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <iostream>
-#include <memory>
-#include <mutex>
 #include <optional>
-#include <queue>
 #include <stdexcept>
-#include <thread>
-#include <typeindex>
-#include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
-// ============================================================================
-// 1. Dependency Injection Container
-// ============================================================================
-class ServiceRegistry {
-public:
-    template <typename Interface, typename Implementation, typename... Args>
-    void register_singleton(Args&&... args) {
-        auto instance = std::make_shared<Implementation>(std::forward<Args>(args)...);
-        services_[std::type_index(typeid(Interface))] = std::static_pointer_cast<void>(instance);
-    }
+namespace {
 
-    template <typename Interface>
-    std::shared_ptr<Interface> resolve() const {
-        auto it = services_.find(std::type_index(typeid(Interface)));
-        if (it == services_.end()) {
-            throw std::runtime_error("Service not registered.");
-        }
-        return std::static_pointer_cast<Interface>(it->second);
-    }
+constexpr int kTilesPerChunk = 16;
+constexpr float kTileSize = 2.0f;
+constexpr float kChunkSpan = kTilesPerChunk * kTileSize;
+constexpr int kViewRadiusChunks = 8;
+constexpr int kKeepRadiusChunks = kViewRadiusChunks + 2;
 
-private:
-    std::unordered_map<std::type_index, std::shared_ptr<void>> services_;
-};
-
-// ============================================================================
-// 2. Worker Thread Pool (Background Chunk Generation)
-// ============================================================================
-class ThreadPool {
-public:
-    explicit ThreadPool(std::size_t count = default_thread_count()) {
-        for (std::size_t i = 0; i < count; ++i) {
-            workers_.emplace_back([this] { worker_loop(); });
-        }
-    }
-
-    template <typename F>
-    void enqueue(F&& task) {
-        {
-            std::scoped_lock lock(mutex_);
-            if (stop_) return;
-            tasks_.emplace(std::forward<F>(task));
-        }
-        cv_.notify_one();
-    }
-
-    void shutdown() {
-        {
-            std::scoped_lock lock(mutex_);
-            if (stop_) return;
-            stop_ = true;
-        }
-        cv_.notify_all();
-        for (auto& worker : workers_) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
-        workers_.clear();
-    }
-
-    ~ThreadPool() { shutdown(); }
-
-private:
-    static std::size_t default_thread_count() {
-        const auto hw = std::thread::hardware_concurrency();
-        return hw > 1 ? static_cast<std::size_t>(hw - 1) : 1;
-    }
-
-    void worker_loop() {
-        while (true) {
-            std::function<void()> task;
-            {
-                std::unique_lock lock(mutex_);
-                cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
-                if (stop_ && tasks_.empty()) {
-                    return;
-                }
-                task = std::move(tasks_.front());
-                tasks_.pop();
-            }
-            task();
-        }
-    }
-
-    std::vector<std::thread> workers_;
-    std::queue<std::function<void()>> tasks_;
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool stop_{false};
-};
-
-// ============================================================================
-// 3. Thread-Safe Main-Thread Command Queue (Worker -> OpenGL Thread Bridge)
-// ============================================================================
-class MainThreadQueue {
-public:
-    void push(std::function<void()> fn) {
-        std::scoped_lock lock(mutex_);
-        queue_.push(std::move(fn));
-    }
-
-    void execute_all() {
-        std::queue<std::function<void()>> local;
-        {
-            std::scoped_lock lock(mutex_);
-            std::swap(local, queue_);
-        }
-        while (!local.empty()) {
-            local.front()();
-            local.pop();
-        }
-    }
-
-private:
-    std::mutex mutex_;
-    std::queue<std::function<void()>> queue_;
-};
-
-// ============================================================================
-// 4. Infinite Flat Chunk Data & Generator Service (No Textures)
-// ============================================================================
 struct ChunkCoord {
     int cx{0};
     int cz{0};
@@ -162,81 +41,42 @@ struct ChunkMesh {
     std::vector<std::uint32_t> indices;
 };
 
-class IFlatChunkGenerator {
-public:
-    virtual ~IFlatChunkGenerator() = default;
-    virtual ChunkMesh build_chunk(ChunkCoord coord, int tiles_per_side, float tile_size) const = 0;
-};
+ChunkMesh make_chunk_mesh() {
+    // An even tile count keeps the checkerboard in phase across chunk boundaries.
+    static_assert(kTilesPerChunk % 2 == 0);
+    constexpr int tile_count = kTilesPerChunk * kTilesPerChunk;
 
-class FlatGridChunkGenerator : public IFlatChunkGenerator {
-public:
-    ChunkMesh build_chunk(ChunkCoord coord, int tiles_per_side, float tile_size) const override {
-        const std::size_t tile_count = static_cast<std::size_t>(tiles_per_side * tiles_per_side);
+    ChunkMesh mesh;
+    mesh.vertices.reserve(tile_count * 4 * 3);
+    mesh.colors.reserve(tile_count * 4 * 3);
+    mesh.indices.reserve(tile_count * 6);
 
-        ChunkMesh mesh;
-        mesh.vertices.reserve(tile_count * 4 * 3);
-        mesh.colors.reserve(tile_count * 4 * 3);
-        mesh.indices.reserve(tile_count * 6);
+    for (int tz = 0; tz < kTilesPerChunk; ++tz) {
+        for (int tx = 0; tx < kTilesPerChunk; ++tx) {
+            const float x0 = static_cast<float>(tx) * kTileSize;
+            const float z0 = static_cast<float>(tz) * kTileSize;
+            const float x1 = x0 + kTileSize;
+            const float z1 = z0 + kTileSize;
+            const bool even = (tx + tz) % 2 == 0;
+            const float shade = (tx == 0 || tz == 0) ? 0.86f : 1.0f;
+            const float r = (even ? 0.24f : 0.28f) * shade;
+            const float g = (even ? 0.27f : 0.31f) * shade;
+            const float b = (even ? 0.31f : 0.35f) * shade;
 
-        const float chunk_span = static_cast<float>(tiles_per_side) * tile_size;
-        const float origin_x = static_cast<float>(coord.cx) * chunk_span;
-        const float origin_z = static_cast<float>(coord.cz) * chunk_span;
-
-        std::uint32_t base_vertex = 0;
-
-        for (int tz = 0; tz < tiles_per_side; ++tz) {
-            for (int tx = 0; tx < tiles_per_side; ++tx) {
-                const float x0 = origin_x + static_cast<float>(tx) * tile_size;
-                const float z0 = origin_z + static_cast<float>(tz) * tile_size;
-                const float x1 = x0 + tile_size;
-                const float z1 = z0 + tile_size;
-
-                // Pure vertex-colored flat shading (zero textures)
-                const int global_tx = coord.cx * tiles_per_side + tx;
-                const int global_tz = coord.cz * tiles_per_side + tz;
-                const bool even = ((global_tx + global_tz) & 1) == 0;
-                const bool chunk_edge = (tx == 0 || tz == 0);
-
-                float r = even ? 0.24f : 0.28f;
-                float g = even ? 0.27f : 0.31f;
-                float b = even ? 0.31f : 0.35f;
-
-                if (chunk_edge) {
-                    r *= 0.86f;
-                    g *= 0.86f;
-                    b *= 0.86f;
-                }
-
-                // 4 corners on the flat y = 0.0f plane
-                const float quad_verts[12] = {x0, 0.0f, z0, x1, 0.0f, z0, x0, 0.0f, z1, x1, 0.0f, z1};
-                mesh.vertices.insert(mesh.vertices.end(), quad_verts, quad_verts + 12);
-
-                for (int v = 0; v < 4; ++v) {
-                    mesh.colors.push_back(r);
-                    mesh.colors.push_back(g);
-                    mesh.colors.push_back(b);
-                }
-
-                // Two counter-clockwise triangles facing +Y
-                mesh.indices.push_back(base_vertex + 0);
-                mesh.indices.push_back(base_vertex + 2);
-                mesh.indices.push_back(base_vertex + 1);
-
-                mesh.indices.push_back(base_vertex + 1);
-                mesh.indices.push_back(base_vertex + 2);
-                mesh.indices.push_back(base_vertex + 3);
-
-                base_vertex += 4;
+            const auto base = static_cast<std::uint32_t>(mesh.vertices.size() / 3);
+            mesh.vertices.insert(mesh.vertices.end(),
+                                 {x0, 0.0f, z0, x1, 0.0f, z0, x0, 0.0f, z1, x1, 0.0f, z1});
+            for (int vertex = 0; vertex < 4; ++vertex) {
+                mesh.colors.insert(mesh.colors.end(), {r, g, b});
             }
+            // Two counter-clockwise triangles facing +Y.
+            mesh.indices.insert(mesh.indices.end(), {base, base + 2, base + 1, base + 1, base + 2, base + 3});
         }
-
-        return mesh;
     }
-};
 
-// ============================================================================
-// 5. 3D Camera & OpenGL Infinite Flat Renderer
-// ============================================================================
+    return mesh;
+}
+
 struct Camera3D {
     float x{0.0f};
     float y{14.0f};
@@ -245,28 +85,48 @@ struct Camera3D {
     float pitch{-24.0f};
 };
 
-class IInfiniteMapRenderer {
+using ChunkCoords = std::unordered_set<ChunkCoord, ChunkCoordHash>;
+
+class Terrain {
 public:
-    virtual ~IInfiniteMapRenderer() = default;
-    virtual void init() = 0;
-    virtual void on_resize(unsigned int width, unsigned int height) = 0;
-    virtual void toggle_wireframe() = 0;
-    virtual void set_chunk(ChunkCoord coord, ChunkMesh&& mesh) = 0;
-    virtual bool has_chunk(ChunkCoord coord) const = 0;
-    virtual void prune_outside(ChunkCoord center, int keep_radius) = 0;
-    virtual void render(const Camera3D& camera) = 0;
+    void update(const Camera3D& camera) {
+        const ChunkCoord center{static_cast<int>(std::floor(camera.x / kChunkSpan)),
+                                static_cast<int>(std::floor(camera.z / kChunkSpan))};
+        if (center_ == center) return;
+        center_ = center;
+
+        for (auto it = chunks_.begin(); it != chunks_.end();) {
+            if (std::abs(it->cx - center.cx) > kKeepRadiusChunks ||
+                std::abs(it->cz - center.cz) > kKeepRadiusChunks) {
+                it = chunks_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (int dz = -kViewRadiusChunks; dz <= kViewRadiusChunks; ++dz) {
+            for (int dx = -kViewRadiusChunks; dx <= kViewRadiusChunks; ++dx) {
+                chunks_.insert({center.cx + dx, center.cz + dz});
+            }
+        }
+    }
+
+    const ChunkCoords& chunks() const { return chunks_; }
+
+private:
+    std::optional<ChunkCoord> center_;
+    ChunkCoords chunks_;
 };
 
-class OpenGLFlatMapRenderer : public IInfiniteMapRenderer {
+class OpenGLFlatMapRenderer {
 public:
-    void init() override {
+    void init() {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
         glDisable(GL_TEXTURE_2D);
 
-        // Soft horizon fog so distant streaming chunks blend smoothly into the sky
+        // Soft horizon fog so distant chunks blend smoothly into the sky
         const float sky[4] = {0.76f, 0.84f, 0.92f, 1.0f};
         glClearColor(sky[0], sky[1], sky[2], sky[3]);
         glEnable(GL_FOG);
@@ -276,31 +136,14 @@ public:
         glFogf(GL_FOG_END, 260.0f);
     }
 
-    void on_resize(unsigned int width, unsigned int height) override {
-        if (height == 0) height = 1;
-        glViewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
-        aspect_ = static_cast<float>(width) / static_cast<float>(height);
+    void on_resize(sf::Vector2u size) {
+        glViewport(0, 0, static_cast<GLsizei>(size.x), static_cast<GLsizei>(size.y));
+        aspect_ = static_cast<float>(std::max(size.x, 1u)) / static_cast<float>(std::max(size.y, 1u));
     }
 
-    void toggle_wireframe() override { wireframe_ = !wireframe_; }
+    void toggle_wireframe() { wireframe_ = !wireframe_; }
 
-    void set_chunk(ChunkCoord coord, ChunkMesh&& mesh) override { chunks_[coord] = std::move(mesh); }
-
-    bool has_chunk(ChunkCoord coord) const override { return chunks_.find(coord) != chunks_.end(); }
-
-    void prune_outside(ChunkCoord center, int keep_radius) override {
-        for (auto it = chunks_.begin(); it != chunks_.end();) {
-            const int dx = std::abs(it->first.cx - center.cx);
-            const int dz = std::abs(it->first.cz - center.cz);
-            if (dx > keep_radius || dz > keep_radius) {
-                it = chunks_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-
-    void render(const Camera3D& camera) override {
+    void render(const Camera3D& camera, const ChunkCoords& chunks) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glMatrixMode(GL_PROJECTION);
@@ -317,12 +160,14 @@ public:
         glEnableClientState(GL_VERTEX_ARRAY);
         glEnableClientState(GL_COLOR_ARRAY);
 
-        for (const auto& [coord, mesh] : chunks_) {
-            if (mesh.indices.empty()) continue;
-            glVertexPointer(3, GL_FLOAT, 0, mesh.vertices.data());
-            glColorPointer(3, GL_FLOAT, 0, mesh.colors.data());
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indices.size()), GL_UNSIGNED_INT,
-                           mesh.indices.data());
+        glVertexPointer(3, GL_FLOAT, 0, mesh_.vertices.data());
+        glColorPointer(3, GL_FLOAT, 0, mesh_.colors.data());
+        for (const auto& coord : chunks) {
+            glPushMatrix();
+            glTranslatef(coord.cx * kChunkSpan, 0.0f, coord.cz * kChunkSpan);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh_.indices.size()), GL_UNSIGNED_INT,
+                           mesh_.indices.data());
+            glPopMatrix();
         }
 
         glDisableClientState(GL_COLOR_ARRAY);
@@ -338,29 +183,20 @@ private:
         glFrustum(-f_w, f_w, -f_h, f_h, z_near, z_far);
     }
 
-    std::unordered_map<ChunkCoord, ChunkMesh, ChunkCoordHash> chunks_;
+    const ChunkMesh mesh_ = make_chunk_mesh();
     float aspect_{16.0f / 9.0f};
     bool wireframe_{false};
 };
 
-// ============================================================================
-// 6. Application Orchestrator (Infinite Chunk Streaming Loop)
-// ============================================================================
 class Application {
 public:
     Application() {
-        register_services();
         create_window();
-        renderer_ = registry_.resolve<IInfiniteMapRenderer>();
-        renderer_->init();
-        renderer_->on_resize(1280, 720);
-        stream_chunks_around_camera();
+        renderer_.init();
+        renderer_.on_resize(window_.getSize());
     }
 
     int run() {
-        auto pool = registry_.resolve<ThreadPool>();
-        auto main_queue = registry_.resolve<MainThreadQueue>();
-
         using clock = std::chrono::steady_clock;
         auto previous = clock::now();
 
@@ -370,113 +206,47 @@ public:
             previous = current;
 
             process_events();
+            if (!running_) break;
             update_camera(dt);
-            stream_chunks_around_camera();
-
-            // Upload newly generated chunks on the OpenGL owner thread
-            main_queue->execute_all();
-
-            renderer_->render(camera_);
+            terrain_.update(camera_);
+            renderer_.render(camera_, terrain_.chunks());
             window_.display();
         }
 
-        pool->shutdown();
         window_.close();
         return 0;
     }
 
 private:
-    static constexpr int kTilesPerChunk = 16;
-    static constexpr float kTileSize = 2.0f;
-    static constexpr float kChunkSpan = kTilesPerChunk * kTileSize; // 32.0 world units
-    static constexpr int kViewRadiusChunks = 8;
-
-    void register_services() {
-        registry_.register_singleton<ThreadPool, ThreadPool>();
-        registry_.register_singleton<MainThreadQueue, MainThreadQueue>();
-        registry_.register_singleton<IFlatChunkGenerator, FlatGridChunkGenerator>();
-        registry_.register_singleton<IInfiniteMapRenderer, OpenGLFlatMapRenderer>();
-    }
-
-    void stream_chunks_around_camera() {
-        const ChunkCoord center{static_cast<int>(std::floor(camera_.x / kChunkSpan)),
-                                static_cast<int>(std::floor(camera_.z / kChunkSpan))};
-
-        auto pool = registry_.resolve<ThreadPool>();
-        auto generator = registry_.resolve<IFlatChunkGenerator>();
-        auto main_queue = registry_.resolve<MainThreadQueue>();
-        auto renderer = renderer_;
-
-        for (int dz = -kViewRadiusChunks; dz <= kViewRadiusChunks; ++dz) {
-            for (int dx = -kViewRadiusChunks; dx <= kViewRadiusChunks; ++dx) {
-                const ChunkCoord target{center.cx + dx, center.cz + dz};
-                if (renderer->has_chunk(target) || in_flight_.count(target) > 0) {
-                    continue;
-                }
-
-                in_flight_.insert(target);
-                pool->enqueue([this, generator, main_queue, renderer, target] {
-                    ChunkMesh mesh = generator->build_chunk(target, kTilesPerChunk, kTileSize);
-                    main_queue->push([this, renderer, target, m = std::move(mesh)]() mutable {
-                        in_flight_.erase(target);
-                        renderer->set_chunk(target, std::move(m));
-                    });
-                });
-            }
-        }
-
-        // Unload far chunks behind the camera to keep memory constant forever
-        renderer->prune_outside(center, kViewRadiusChunks + 2);
-    }
-
     void create_window() {
         sf::ContextSettings settings;
         settings.depthBits = 24;
         settings.stencilBits = 8;
-#if SFML_VERSION_MAJOR >= 3
         settings.antiAliasingLevel = 4;
         window_.create(sf::VideoMode({1280, 720}),
                        "Infinite Flat 3D Map (No Textures) | WASD: Move | Drag Mouse: Look | G: Wireframe",
                        sf::Style::Default, sf::State::Windowed, settings);
-#else
-        settings.antialiasingLevel = 4;
-        window_.create(sf::VideoMode(1280, 720),
-                       "Infinite Flat 3D Map (No Textures) | WASD: Move | Drag Mouse: Look | G: Wireframe",
-                       sf::Style::Default, settings);
-#endif
-        window_.setVerticalSyncEnabled(true);
-        (void)window_.setActive(true);
+        if (!window_.setActive(true)) {
+            throw std::runtime_error("Could not activate the OpenGL window.");
+        }
+        window_.setFramerateLimit(120);
+        window_.setKeyRepeatEnabled(false);
     }
 
     void process_events() {
-#if SFML_VERSION_MAJOR >= 3
         while (const std::optional event = window_.pollEvent()) {
             if (event->is<sf::Event::Closed>()) {
                 running_ = false;
             } else if (const auto* resized = event->getIf<sf::Event::Resized>()) {
-                renderer_->on_resize(resized->size.x, resized->size.y);
+                renderer_.on_resize(resized->size);
             } else if (const auto* key = event->getIf<sf::Event::KeyPressed>()) {
-                if (key->code == sf::Keyboard::Key::G) renderer_->toggle_wireframe();
+                if (key->code == sf::Keyboard::Key::G) renderer_.toggle_wireframe();
                 if (key->code == sf::Keyboard::Key::Escape) running_ = false;
-            } else if (const auto* wheel = event->getIf<sf::Event::MouseWheelScrolled>()) {
+            } else if (const auto* wheel = event->getIf<sf::Event::MouseWheelScrolled>();
+                       wheel && wheel->wheel == sf::Mouse::Wheel::Vertical) {
                 camera_.y = std::clamp(camera_.y - wheel->delta * 2.5f, 1.0f, 140.0f);
             }
         }
-#else
-        sf::Event event{};
-        while (window_.pollEvent(event)) {
-            if (event.type == sf::Event::Closed) {
-                running_ = false;
-            } else if (event.type == sf::Event::Resized) {
-                renderer_->on_resize(event.size.width, event.size.height);
-            } else if (event.type == sf::Event::KeyPressed) {
-                if (event.key.code == sf::Keyboard::G) renderer_->toggle_wireframe();
-                if (event.key.code == sf::Keyboard::Escape) running_ = false;
-            } else if (event.type == sf::Event::MouseWheelScrolled) {
-                camera_.y = std::clamp(camera_.y - event.mouseWheelScroll.delta * 2.5f, 1.0f, 140.0f);
-            }
-        }
-#endif
     }
 
     void update_camera(float dt) {
@@ -486,13 +256,8 @@ private:
         }
 
         const sf::Vector2i mouse_pos = sf::Mouse::getPosition(window_);
-#if SFML_VERSION_MAJOR >= 3
         const bool mouse_down = sf::Mouse::isButtonPressed(sf::Mouse::Button::Left) ||
                                 sf::Mouse::isButtonPressed(sf::Mouse::Button::Right);
-#else
-        const bool mouse_down =
-            sf::Mouse::isButtonPressed(sf::Mouse::Left) || sf::Mouse::isButtonPressed(sf::Mouse::Right);
-#endif
         if (mouse_down) {
             if (dragging_) {
                 const float dx = static_cast<float>(mouse_pos.x - last_mouse_.x);
@@ -513,11 +278,7 @@ private:
         const float right_x = std::cos(yaw_rad);
         const float right_z = std::sin(yaw_rad);
 
-#if SFML_VERSION_MAJOR >= 3
         using K = sf::Keyboard::Key;
-#else
-        using K = sf::Keyboard;
-#endif
         const bool boost = sf::Keyboard::isKeyPressed(K::F) || sf::Keyboard::isKeyPressed(K::LControl);
         const float speed = (boost ? 90.0f : 32.0f) * dt;
 
@@ -545,15 +306,16 @@ private:
         }
     }
 
-    ServiceRegistry registry_;
     sf::Window window_;
-    std::shared_ptr<IInfiniteMapRenderer> renderer_;
-    std::unordered_set<ChunkCoord, ChunkCoordHash> in_flight_;
+    OpenGLFlatMapRenderer renderer_;
+    Terrain terrain_;
     Camera3D camera_{};
     sf::Vector2i last_mouse_{0, 0};
     bool dragging_{false};
     bool running_{true};
 };
+
+} // namespace
 
 int main() {
     try {
