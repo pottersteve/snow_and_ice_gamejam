@@ -1,0 +1,30 @@
+# CMake build trees and local presets
+/build/
+/build-*/
+/out/
+/CMakeUserPresets.json
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest*.txt
+compile_commands.json
+
+# Compiled output
+/snow_and_ice
+*.app/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.dSYM/
+
+# Local editor and OS files
+/.idea/
+/.vs/
+.DS_Store
+Thumbs.db
